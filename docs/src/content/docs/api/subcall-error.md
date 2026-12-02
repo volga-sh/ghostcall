@@ -31,9 +31,9 @@ The error extends `Error` with these properties:
 
 | Property | Type | Meaning |
 | --- | --- | --- |
+| `kind` | `"call" \| "decode"` | Whether the call failed or its result could not be decoded. |
 | `index` | `number` | Zero-based position of the call. |
 | `call` | `GhostcallCall` | The raw entry that ran. For ABI calls, this is the target and encoded calldata. |
-| `kind` | `"call" \| "decode"` | Whether the call failed or its result could not be decoded. |
 | `returnData` | `Hex` | For `"call"`, the revert data. For `"decode"`, the result that could not be decoded. |
 | `cause` | `unknown` | For `"decode"` only: the error the decoder threw. |
 

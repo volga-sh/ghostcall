@@ -1,11 +1,7 @@
 import { validate as isAddress } from "ox/Address";
 import { size as hexSize, validate as isHex } from "ox/Hex";
-
-import {
-	type GhostcallAbiCall,
-	type GhostcallAbiResult,
-	prepareDecodedCalls,
-} from "./abi.ts";
+import type { GhostcallAbiCall, GhostcallAbiResult } from "./abi.ts";
+import { prepareDecodedCalls } from "./abi.ts";
 import { ghostcallInitcode } from "./generated/initcode.ts";
 
 /** A 0x-prefixed string, validated at SDK wire boundaries. */
@@ -80,19 +76,16 @@ type GhostcallAggregateOptions = GhostcallEncodeOptions & {
 
 /** A provider with an EIP-1193-style request method, such as a viem client or ox transport. */
 type GhostcallProvider = {
+	// biome-ignore lint/style/useConsistentMethodSignatures: Method variance accepts providers with narrower RPC schemas, including viem and ox.
 	request(args: { method: string; params?: unknown }): Promise<unknown>;
 };
 
 /** Why a call made the batch throw. A decoder may throw any value, even undefined. */
-type GhostcallSubcallErrorDetails =
-	| { kind: "call"; index: number; call: GhostcallCall; returnData: Hex }
-	| {
-			kind: "decode";
-			index: number;
-			call: GhostcallCall;
-			returnData: Hex;
-			cause: unknown;
-	  };
+type GhostcallSubcallErrorDetails = {
+	index: number;
+	call: GhostcallCall;
+	returnData: Hex;
+} & ({ kind: "call" } | { kind: "decode"; cause: unknown });
 
 /**
  * A call that made the batch throw. `kind` says why:
@@ -100,44 +93,43 @@ type GhostcallSubcallErrorDetails =
  * - `"decode"`: the call succeeded, but its decoder threw on `returnData`. `cause` is the thrown value.
  */
 class GhostcallSubcallError extends Error {
+	/** `"call"` if the call failed; `"decode"` if it succeeded and its decoder threw. */
+	readonly kind: "call" | "decode";
 	/** Zero-based position of the call in the batch. */
 	readonly index: number;
 	/** The entry that ran. For ABI calls: the target and encoded calldata. */
 	readonly call: GhostcallCall;
-	/** `"call"` if the call failed; `"decode"` if it succeeded and its decoder threw. */
-	readonly kind: "call" | "decode";
 	/** Revert data for `"call"`; the return data the decoder rejected for `"decode"`. */
 	readonly returnData: Hex;
 
 	// `cause` is not redeclared as a field: under ESNext class-field semantics a
 	// field declaration would overwrite the value that super() stores.
 	constructor(details: GhostcallSubcallErrorDetails) {
-		const { index, call, kind, returnData } = details;
-		const subcall = `ghostcall subcall ${index} to ${call.to}`;
+		const subcall = `ghostcall subcall ${details.index} to ${details.call.to}`;
 		super(
-			kind === "call"
-				? `${subcall} failed`
-				: `${subcall} succeeded, but its result could not be decoded`,
-			details.kind === "decode" ? { cause: details.cause } : undefined,
+			details.kind === "decode"
+				? `${subcall} succeeded, but its result could not be decoded`
+				: `${subcall} failed`,
+			details.kind === "decode" ? { cause: details.cause } : undefined
 		);
 		this.name = "GhostcallSubcallError";
-		this.index = index;
-		this.call = call;
-		this.kind = kind;
-		this.returnData = returnData;
+		this.kind = details.kind;
+		this.index = details.index;
+		this.call = details.call;
+		this.returnData = details.returnData;
 	}
 }
 
 // Request entries: [uint16 calldata length][20-byte target][calldata].
 const callHeaderSize = 22;
 const calldataLengthHexChars = 4;
-const maxCalldataSize = 0xffff;
+const maxCalldataSize = 0xff_ff;
 // Result entries: [uint15 returndata length | success bit][returndata].
 const resultHeaderHexChars = 4;
 const successFlag = 1;
 const returnDataLengthShift = 1;
 // EIP-3860 initcode limit.
-const defaultMaxInitcodeBytes = 0xc000;
+const defaultMaxInitcodeBytes = 0xc0_00;
 const bundledInitcodeSize = hexSize(ghostcallInitcode);
 
 /**
@@ -147,7 +139,7 @@ const bundledInitcodeSize = hexSize(ghostcallInitcode);
  */
 function encodeCalls(
 	calls: readonly GhostcallCall[],
-	{ maxInitcodeBytes = defaultMaxInitcodeBytes }: GhostcallEncodeOptions = {},
+	{ maxInitcodeBytes = defaultMaxInitcodeBytes }: GhostcallEncodeOptions = {}
 ): Hex {
 	if (calls.length === 0) {
 		throw new RangeError("calls must contain at least one call");
@@ -155,7 +147,9 @@ function encodeCalls(
 	let encodedData: Hex = ghostcallInitcode;
 	let totalEncodedSize = bundledInitcodeSize;
 	const sizeError = `encoded ghostcall initcode exceeds the ${maxInitcodeBytes}-byte CREATE initcode limit`;
-	if (totalEncodedSize > maxInitcodeBytes) throw new RangeError(sizeError);
+	if (totalEncodedSize > maxInitcodeBytes) {
+		throw new RangeError(sizeError);
+	}
 
 	// A plain loop keeps the string concatenation fast; see benchmark:sdk.
 	let index = 0;
@@ -165,11 +159,13 @@ function encodeCalls(
 		const calldataSize = hexSize(calldata);
 		if (calldataSize > maxCalldataSize) {
 			throw new RangeError(
-				`calls[${index}].data exceeds the ${maxCalldataSize}-byte calldata limit`,
+				`calls[${index}].data exceeds the ${maxCalldataSize}-byte calldata limit`
 			);
 		}
 		totalEncodedSize += callHeaderSize + calldataSize;
-		if (totalEncodedSize > maxInitcodeBytes) throw new RangeError(sizeError);
+		if (totalEncodedSize > maxInitcodeBytes) {
+			throw new RangeError(sizeError);
+		}
 		const header = calldataSize
 			.toString(16)
 			.padStart(calldataLengthHexChars, "0");
@@ -186,13 +182,13 @@ function encodeCalls(
 async function aggregateCalls(
 	provider: GhostcallProvider,
 	calls: readonly GhostcallCall[],
-	options?: GhostcallAggregateOptions,
+	options?: GhostcallAggregateOptions
 ): Promise<GhostcallResult[]> {
 	const results = await executeCalls(provider, calls, options);
 	let index = 0;
 	for (const { success, returnData } of results) {
 		const call = calls[index] as GhostcallCall;
-		if (!success && !call.allowFailure) {
+		if (!(success || call.allowFailure)) {
 			throw new GhostcallSubcallError({
 				kind: "call",
 				index,
@@ -209,7 +205,7 @@ async function aggregateCalls(
  * Execute ABI-described calls or raw calls with custom decoders. Each tuple position
  * retains its result type. The first call that fails or cannot be decoded throws
  * GhostcallSubcallError, whose `kind` says which; a decoder's error becomes its `cause`.
- * Provider errors pass through.
+ * ABI resolution, encoding, and provider errors pass through unchanged.
  * ABI-decoded addresses are checksummed, including addresses nested in tuples or arrays.
  */
 async function aggregateDecodedCalls<
@@ -217,7 +213,7 @@ async function aggregateDecodedCalls<
 >(
 	provider: GhostcallProvider,
 	calls: TCalls & NoInfer<ValidatedDecodedCalls<TCalls>>,
-	options?: GhostcallAggregateOptions,
+	options?: GhostcallAggregateOptions
 ): Promise<GhostcallDecodedResults<TCalls>> {
 	const preparedCalls = prepareDecodedCalls(calls);
 	const results = await executeCalls(provider, preparedCalls, options);
@@ -235,6 +231,7 @@ async function aggregateDecodedCalls<
 			return call.decodeResult(returnData, index);
 		} catch (cause) {
 			// Decoder errors such as ox's ZeroDataError do not say which call failed.
+			// biome-ignore lint/style/useErrorCause: GhostcallSubcallError forwards details.cause to Error's cause option.
 			throw new GhostcallSubcallError({
 				kind: "decode",
 				index,
@@ -255,10 +252,12 @@ function decodeResults(data: Hex): GhostcallResult[] {
 async function executeCalls(
 	provider: GhostcallProvider,
 	calls: readonly GhostcallCall[],
-	options: GhostcallAggregateOptions = {},
+	options: GhostcallAggregateOptions = {}
 ): Promise<GhostcallResult[]> {
 	// The program needs at least one entry, so an empty batch skips the RPC.
-	if (calls.length === 0) return [];
+	if (calls.length === 0) {
+		return [];
+	}
 	const { from, gas, blockTag = "latest" } = options.ethCall ?? {};
 	const ethCall = {
 		data: encodeCalls(calls, options),
@@ -275,11 +274,11 @@ async function executeCalls(
 		],
 	});
 	const results = decodeValidatedResults(
-		assertHex(response, "eth_call result"),
+		assertHex(response, "eth_call result")
 	);
 	if (results.length !== calls.length) {
 		throw new Error(
-			`ghostcall returned ${results.length} result entries for ${calls.length} calls`,
+			`ghostcall returned ${results.length} result entries for ${calls.length} calls`
 		);
 	}
 	return results;
@@ -315,7 +314,7 @@ function assertHex(value: unknown, label: string): Hex {
 	// ox checks prefix/digits; the wire format additionally requires whole bytes.
 	if (!isHex(value, { strict: true }) || value.length % 2 !== 0) {
 		throw new TypeError(
-			`${label} must be an even-length 0x-prefixed hex string`,
+			`${label} must be an even-length 0x-prefixed hex string`
 		);
 	}
 	return value;
@@ -325,14 +324,16 @@ function toQuantity(value: bigint): Hex {
 	return `0x${value.toString(16)}`;
 }
 
+export type { GhostcallAbiCall } from "./abi.ts";
+export { ghostcallInitcode } from "./generated/initcode.ts";
 export type {
-	GhostcallAbiCall,
 	GhostcallAggregateOptions,
 	GhostcallCall,
 	GhostcallDecodedCall,
 	GhostcallEncodeOptions,
 	GhostcallProvider,
 	GhostcallResult,
+	GhostcallSubcallErrorDetails,
 	Hex,
 };
 export {
@@ -341,5 +342,4 @@ export {
 	decodeResults,
 	encodeCalls,
 	GhostcallSubcallError,
-	ghostcallInitcode,
 };

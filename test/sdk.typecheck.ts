@@ -1,12 +1,15 @@
 import { Abi } from "ox";
+import type {
+	GhostcallAbiCall,
+	GhostcallCall,
+	GhostcallDecodedCall,
+	GhostcallProvider,
+	GhostcallSubcallErrorDetails,
+	Hex,
+} from "../src/sdk/index.ts";
 import {
 	aggregateDecodedCalls,
-	type GhostcallAbiCall,
-	type GhostcallCall,
-	type GhostcallDecodedCall,
-	type GhostcallProvider,
 	GhostcallSubcallError,
-	type Hex,
 } from "../src/sdk/index.ts";
 
 const abi = Abi.from([
@@ -30,7 +33,7 @@ type Equal<A, B> =
 		: false;
 
 /** Fails to compile unless its type argument is `true`. */
-function assertType<_T extends true>(): void {}
+declare function assertType<_T extends true>(): void;
 
 async function checkDecodedTypes(provider: GhostcallProvider): Promise<void> {
 	const results = await aggregateDecodedCalls(provider, [
@@ -173,7 +176,7 @@ async function checkDecodedTypes(provider: GhostcallProvider): Promise<void> {
 
 async function checkSharedNames(provider: GhostcallProvider): Promise<void> {
 	// An event or error that shares a function's name is not an overload of it.
-	const abi = Abi.from([
+	const sharedAbi = Abi.from([
 		"event supply(uint256 amount)",
 		"function supply() view returns (uint256)",
 		"function lookup() view returns (uint8)",
@@ -181,33 +184,44 @@ async function checkSharedNames(provider: GhostcallProvider): Promise<void> {
 		"error lookup(bool flag)",
 	]);
 	const results = await aggregateDecodedCalls(provider, [
-		{ to, abi, functionName: "supply" },
-		{ to, abi, functionName: "lookup" },
-		{ to, abi, functionName: "lookup", args: [to] },
+		{ to, abi: sharedAbi, functionName: "supply" },
+		{ to, abi: sharedAbi, functionName: "lookup" },
+		{ to, abi: sharedAbi, functionName: "lookup", args: [to] },
 	]);
 	assertType<Equal<typeof results, [bigint, number, string]>>();
 }
 
 async function checkDynamicAbi(
 	provider: GhostcallProvider,
-	abi: Abi.Abi,
+	dynamicAbi: Abi.Abi
 ): Promise<void> {
 	const results = await aggregateDecodedCalls(provider, [
-		{ to, abi, functionName: "loadedAtRuntime", args: [1n] },
+		{ to, abi: dynamicAbi, functionName: "loadedAtRuntime", args: [1n] },
 	]);
 	assertType<Equal<typeof results, [unknown]>>();
 }
 
 function checkSubcallError(error: unknown, call: GhostcallCall): void {
-	if (!(error instanceof GhostcallSubcallError)) return;
+	if (!(error instanceof GhostcallSubcallError)) {
+		return;
+	}
 	assertType<Equal<typeof error.kind, "call" | "decode">>();
 	const fields = { index: 0, call, returnData: "0x" } as const;
-	// A decoder may throw undefined, so `cause` only needs to be present.
-	new GhostcallSubcallError({ kind: "decode", ...fields, cause: undefined });
-	// @ts-expect-error A decoding failure must carry the decoder's error.
-	new GhostcallSubcallError({ kind: "decode", ...fields });
-	// @ts-expect-error A failed call has no decoder error.
-	new GhostcallSubcallError({ kind: "call", ...fields, cause: 1 });
+	const callDetails = {
+		kind: "call",
+		...fields,
+	} satisfies GhostcallSubcallErrorDetails;
+	void [
+		new GhostcallSubcallError(callDetails),
+		// A decoder may throw undefined, so `cause` only needs to be present.
+		new GhostcallSubcallError({ kind: "decode", ...fields, cause: undefined }),
+		// @ts-expect-error A decoding failure must carry the decoder's error.
+		new GhostcallSubcallError({ kind: "decode", ...fields }),
+		// @ts-expect-error A failed call has no decoder error.
+		new GhostcallSubcallError({ kind: "call", ...fields, cause: 1 }),
+		// @ts-expect-error A failed call rejects even an undefined cause.
+		new GhostcallSubcallError({ kind: "call", ...fields, cause: undefined }),
+	];
 }
 
 void [checkDecodedTypes, checkSharedNames, checkDynamicAbi, checkSubcallError];
