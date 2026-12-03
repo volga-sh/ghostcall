@@ -165,21 +165,91 @@ test("decodes custom results with their batch index", async (t) => {
 test("failed calls throw before reaching decoders, even with a hidden allowFailure", async (t) => {
 	const provider = providerReturning("0x00022a");
 	const decodeResult = t.mock.fn(() => 42);
-	await assert.rejects(aggregateCalls(provider, [call]), GhostcallSubcallError);
 	const original = { ...call, decodeResult, allowFailure: true };
 	// Structural typing can hide an extra field without removing it at runtime.
 	const erased: Omit<GhostcallDecodedCall<number>, "allowFailure"> = original;
+	const expectCallFailure =
+		(expectedCall: GhostcallCall) => (error: unknown) => {
+			assert.ok(error instanceof GhostcallSubcallError);
+			assert.equal(error.message, `ghostcall subcall 0 to ${call.to} failed`);
+			assert.equal(error.kind, "call");
+			assert.equal(error.index, 0);
+			assert.equal(error.call, expectedCall);
+			assert.equal(error.returnData, "0x2a");
+			assert.ok(!("cause" in error));
+			return true;
+		};
+	await assert.rejects(
+		aggregateCalls(provider, [call]),
+		expectCallFailure(call)
+	);
 	await assert.rejects(
 		aggregateDecodedCalls(provider, [erased]),
-		(error: unknown) => {
-			assert.ok(error instanceof GhostcallSubcallError);
-			assert.equal(error.index, 0);
-			assert.equal(error.call, original);
-			assert.equal(error.returnData, "0x2a");
-			return true;
-		}
+		expectCallFailure(original)
 	);
 	assert.equal(decodeResult.mock.callCount(), 0);
+});
+
+test("decoder throws become decode-kind GhostcallSubcallErrors with the thrown value as cause", async () => {
+	const provider = providerReturning("0x00032a0005babe");
+	// A decoder may throw any value, even undefined; `kind` still says "decode".
+	await Promise.all(
+		[new RangeError("bad length"), "not an Error", undefined].map((thrown) => {
+			const throwing = {
+				...call,
+				decodeResult: (): never => {
+					throw thrown;
+				},
+			} satisfies GhostcallDecodedCall<never>;
+			return assert.rejects(
+				aggregateDecodedCalls(provider, [
+					{ ...call, decodeResult: (data: Hex) => data },
+					throwing,
+				]),
+				(error: unknown) => {
+					assert.ok(error instanceof GhostcallSubcallError);
+					assert.equal(
+						error.message,
+						`ghostcall subcall 1 to ${call.to} succeeded, but its result could not be decoded`
+					);
+					assert.equal(error.kind, "decode");
+					assert.equal(error.index, 1);
+					assert.equal(error.call, throwing);
+					assert.equal(error.returnData, "0xbabe");
+					assert.ok("cause" in error);
+					assert.equal(error.cause, thrown);
+					return true;
+				}
+			);
+		})
+	);
+});
+
+test("the first failed or undecodable call is reported and later decoders do not run", async (t) => {
+	const decode = t.mock.fn((data: Hex) => data);
+	const reject = t.mock.fn((): never => {
+		throw new Error("unexpected data");
+	});
+	const calls = [
+		{ ...call, decodeResult: decode },
+		{ ...call, decodeResult: reject },
+		{ ...call, decodeResult: decode },
+	];
+	// Call 1 cannot be decoded and call 2 reverted: call 1 is reported.
+	await assert.rejects(
+		aggregateDecodedCalls(providerReturning("0x0003aa0003bb0002cc"), calls),
+		{ kind: "decode", index: 1 }
+	);
+	assert.equal(decode.mock.callCount(), 1);
+	decode.mock.resetCalls();
+	reject.mock.resetCalls();
+	// Call 0 reverted: it is reported before any decoder runs.
+	await assert.rejects(
+		aggregateDecodedCalls(providerReturning("0x0002aa0003bb0003cc"), calls),
+		{ kind: "call", index: 0 }
+	);
+	assert.equal(decode.mock.callCount(), 0);
+	assert.equal(reject.mock.callCount(), 0);
 });
 
 test("rejects non-hex provider responses and mismatched result counts", async () => {

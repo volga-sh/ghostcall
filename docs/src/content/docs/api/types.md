@@ -20,6 +20,8 @@ import type {
 // ^?
 	GhostcallAggregateOptions,
 // ^?
+	GhostcallSubcallErrorDetails,
+// ^?
 } from "@volga-sh/evm-ghostcall";
 ```
 
