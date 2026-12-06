@@ -1,6 +1,10 @@
 import { validate as isAddress } from "ox/Address";
 import { size as hexSize, validate as isHex } from "ox/Hex";
-import type { GhostcallAbiCall, GhostcallAbiResult } from "./abi.ts";
+import type {
+	GhostcallAbiCall,
+	GhostcallAbiCallInput,
+	GhostcallAbiResult,
+} from "./abi.ts";
 import { prepareDecodedCalls } from "./abi.ts";
 import { ghostcallInitcode } from "./generated/initcode.ts";
 
@@ -39,7 +43,7 @@ type GhostcallDecodedResult<TResult = unknown> =
 	| { success: true; result: TResult }
 	| { success: false; error: GhostcallSubcallError };
 
-type GhostcallDecodedInput = GhostcallAbiCall | GhostcallDecodedCall;
+type GhostcallDecodedInput = GhostcallAbiCallInput | GhostcallDecodedCall;
 
 // Distribute over mixed call unions while retaining each tuple position.
 type ValidatedDecodedCall<TCall extends GhostcallDecodedInput> =
