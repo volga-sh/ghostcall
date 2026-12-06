@@ -31,6 +31,14 @@ type GhostcallDecodedCall<TResult = unknown> = {
 /** One subcall result. Failed calls carry their revert data in returnData. */
 type GhostcallResult = { success: boolean; returnData: Hex };
 
+/**
+ * The result of a decoded call when `allowFailure` is enabled. A failure
+ * carries the GhostcallSubcallError the call would otherwise throw.
+ */
+type GhostcallDecodedResult<TResult = unknown> =
+	| { success: true; result: TResult }
+	| { success: false; error: GhostcallSubcallError };
+
 type GhostcallDecodedInput = GhostcallAbiCall | GhostcallDecodedCall;
 
 // Distribute over mixed call unions while retaining each tuple position.
@@ -48,10 +56,14 @@ type DecodedResult<TCall extends GhostcallDecodedInput> =
 			? ReturnType<TCall["decodeResult"]>
 			: never;
 
-type GhostcallDecodedResults<TCalls extends readonly GhostcallDecodedInput[]> =
-	{
-		-readonly [Index in keyof TCalls]: DecodedResult<TCalls[Index]>;
-	};
+type DecodedResults<
+	TCalls extends readonly GhostcallDecodedInput[],
+	TAllowFailure extends boolean = false,
+> = {
+	-readonly [Index in keyof TCalls]: TAllowFailure extends true
+		? GhostcallDecodedResult<DecodedResult<TCalls[Index]>>
+		: DecodedResult<TCalls[Index]>;
+};
 
 type GhostcallEncodeOptions = {
 	/** Full CREATE request ceiling, including bundled initcode. Default: 49,152 bytes. */
@@ -74,13 +86,18 @@ type GhostcallAggregateOptions = GhostcallEncodeOptions & {
 	};
 };
 
+type GhostcallAggregateDecodedOptions = GhostcallAggregateOptions & {
+	/** Return a GhostcallDecodedResult per call instead of throwing. Default: false. */
+	allowFailure?: boolean;
+};
+
 /** A provider with an EIP-1193-style request method, such as a viem client or ox transport. */
 type GhostcallProvider = {
 	// biome-ignore lint/style/useConsistentMethodSignatures: Method variance accepts providers with narrower RPC schemas, including viem and ox.
 	request(args: { method: string; params?: unknown }): Promise<unknown>;
 };
 
-/** Why a call made the batch throw. A decoder may throw any value, even undefined. */
+/** Why a subcall failed or could not be decoded. A decoder may throw any value, even undefined. */
 type GhostcallSubcallErrorDetails = {
 	index: number;
 	call: GhostcallCall;
@@ -88,7 +105,8 @@ type GhostcallSubcallErrorDetails = {
 } & ({ kind: "call" } | { kind: "decode"; cause: unknown });
 
 /**
- * A call that made the batch throw. `kind` says why:
+ * A call that failed or could not be decoded, thrown by default or returned
+ * when aggregateDecodedCalls sets allowFailure: true. `kind` says why:
  * - `"call"`: the call failed (revert, out of gas, invalid opcode). `returnData` is its revert data.
  * - `"decode"`: the call succeeded, but its decoder threw on `returnData`. `cause` is the thrown value.
  */
@@ -203,44 +221,74 @@ async function aggregateCalls(
 
 /**
  * Execute ABI-described calls or raw calls with custom decoders. Each tuple position
- * retains its result type. The first call that fails or cannot be decoded throws
+ * retains its result type. A call that fails or cannot be decoded produces a
  * GhostcallSubcallError, whose `kind` says which; a decoder's error becomes its `cause`.
- * ABI resolution, encoding, and provider errors pass through unchanged.
- * ABI-decoded addresses are checksummed, including addresses nested in tuples or arrays.
+ * Set `options.allowFailure` to `true` to return a GhostcallDecodedResult per call
+ * instead of throwing on the first error. ABI resolution, encoding, and provider errors
+ * pass through unchanged. ABI-decoded addresses are checksummed, including addresses
+ * nested in tuples or arrays.
  */
+function aggregateDecodedCalls<
+	const TCalls extends readonly GhostcallDecodedInput[],
+>(
+	provider: GhostcallProvider,
+	calls: TCalls & NoInfer<ValidatedDecodedCalls<TCalls>>,
+	options?: GhostcallAggregateOptions & { allowFailure?: false }
+): Promise<DecodedResults<TCalls, false>>;
+function aggregateDecodedCalls<
+	const TCalls extends readonly GhostcallDecodedInput[],
+>(
+	provider: GhostcallProvider,
+	calls: TCalls & NoInfer<ValidatedDecodedCalls<TCalls>>,
+	options: GhostcallAggregateOptions & { allowFailure: true }
+): Promise<DecodedResults<TCalls, true>>;
+function aggregateDecodedCalls<
+	const TCalls extends readonly GhostcallDecodedInput[],
+>(
+	provider: GhostcallProvider,
+	calls: TCalls & NoInfer<ValidatedDecodedCalls<TCalls>>,
+	options?: GhostcallAggregateDecodedOptions
+): Promise<DecodedResults<TCalls, boolean>>;
 async function aggregateDecodedCalls<
 	const TCalls extends readonly GhostcallDecodedInput[],
 >(
 	provider: GhostcallProvider,
 	calls: TCalls & NoInfer<ValidatedDecodedCalls<TCalls>>,
-	options?: GhostcallAggregateOptions
-): Promise<GhostcallDecodedResults<TCalls>> {
+	options?: GhostcallAggregateDecodedOptions
+): Promise<DecodedResults<TCalls, boolean>> {
 	const preparedCalls = prepareDecodedCalls(calls);
 	const results = await executeCalls(provider, preparedCalls, options);
+	const allowFailure = options?.allowFailure ?? false;
 	return results.map(({ success, returnData }, index) => {
 		const call = preparedCalls[index] as GhostcallDecodedCall;
-		if (!success) {
-			throw new GhostcallSubcallError({
+		let error: GhostcallSubcallError;
+		if (success) {
+			try {
+				const result = call.decodeResult(returnData, index);
+				return allowFailure ? { success: true, result } : result;
+			} catch (cause) {
+				// Decoder errors such as ox's ZeroDataError do not say which call failed.
+				error = new GhostcallSubcallError({
+					kind: "decode",
+					index,
+					call,
+					returnData,
+					cause,
+				});
+			}
+		} else {
+			error = new GhostcallSubcallError({
 				kind: "call",
 				index,
 				call,
 				returnData,
 			});
 		}
-		try {
-			return call.decodeResult(returnData, index);
-		} catch (cause) {
-			// Decoder errors such as ox's ZeroDataError do not say which call failed.
-			// biome-ignore lint/style/useErrorCause: GhostcallSubcallError forwards details.cause to Error's cause option.
-			throw new GhostcallSubcallError({
-				kind: "decode",
-				index,
-				call,
-				returnData,
-				cause,
-			});
+		if (allowFailure) {
+			return { success: false, error };
 		}
-	}) as GhostcallDecodedResults<TCalls>;
+		throw error;
+	}) as DecodedResults<TCalls, boolean>;
 }
 
 /** Decode ordered [uint15 length | success bit][returndata] entries. Reject malformed data. */
@@ -327,9 +375,11 @@ function toQuantity(value: bigint): Hex {
 export type { GhostcallAbiCall } from "./abi.ts";
 export { ghostcallInitcode } from "./generated/initcode.ts";
 export type {
+	GhostcallAggregateDecodedOptions,
 	GhostcallAggregateOptions,
 	GhostcallCall,
 	GhostcallDecodedCall,
+	GhostcallDecodedResult,
 	GhostcallEncodeOptions,
 	GhostcallProvider,
 	GhostcallResult,

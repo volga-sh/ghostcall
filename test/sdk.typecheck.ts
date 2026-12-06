@@ -1,8 +1,11 @@
 import { Abi } from "ox";
 import type {
 	GhostcallAbiCall,
+	GhostcallAggregateDecodedOptions,
+	GhostcallAggregateOptions,
 	GhostcallCall,
 	GhostcallDecodedCall,
+	GhostcallDecodedResult,
 	GhostcallProvider,
 	GhostcallSubcallErrorDetails,
 	Hex,
@@ -170,8 +173,152 @@ async function checkDecodedTypes(provider: GhostcallProvider): Promise<void> {
 		decodeResult: () => 1,
 		allowFailure: true,
 	} as const;
-	// @ts-expect-error Reused objects cannot permit failure in the decoded API.
+	// @ts-expect-error Per-call allowFailure is rejected in the decoded API.
 	aggregateDecodedCalls(provider, [failureAllowed]);
+	const abiFailureAllowed = {
+		to,
+		abi,
+		functionName: "symbol",
+		allowFailure: true,
+	} as const;
+	// @ts-expect-error Per-call allowFailure is also rejected on ABI calls.
+	aggregateDecodedCalls(provider, [abiFailureAllowed]);
+}
+
+async function checkAllowFailureTypes(
+	provider: GhostcallProvider,
+	dynamicAbi: Abi.Abi,
+	aggregateOptions: GhostcallAggregateOptions,
+	decodedOptions: GhostcallAggregateDecodedOptions
+): Promise<void> {
+	const results = await aggregateDecodedCalls(
+		provider,
+		[
+			{ to, abi, functionName: "balanceOf", args: [to] },
+			{ to, abi, functionName: "symbol" },
+			{ to, abi, functionName: "lookup", args: [1n] },
+			{ to, abi, functionName: "lookup", args: [to] },
+			{ to, abi, functionName: "nothing" },
+			{ to, data: "0x", decodeResult: (data) => data.length },
+		],
+		{ allowFailure: true }
+	);
+	assertType<
+		Equal<
+			typeof results,
+			[
+				GhostcallDecodedResult<bigint>,
+				GhostcallDecodedResult<string>,
+				GhostcallDecodedResult<boolean>,
+				GhostcallDecodedResult<string>,
+				GhostcallDecodedResult<undefined>,
+				GhostcallDecodedResult<number>,
+			]
+		>
+	>();
+	const [, symbol] = results;
+	if (symbol.success) {
+		assertType<Equal<typeof symbol.result, string>>();
+	} else {
+		assertType<Equal<typeof symbol.error, GhostcallSubcallError>>();
+		// @ts-expect-error A failed entry has no decoded result.
+		void symbol.result;
+	}
+
+	// Explicit false, options without allowFailure, and undefined keep bare results.
+	const calls = [
+		{ to, abi, functionName: "balanceOf", args: [to] },
+		{ to, abi, functionName: "symbol" },
+	] as const satisfies readonly GhostcallAbiCall<typeof abi>[];
+	const explicitFalse = await aggregateDecodedCalls(provider, calls, {
+		allowFailure: false,
+	});
+	assertType<Equal<typeof explicitFalse, [bigint, string]>>();
+	const ethCallOnly = await aggregateDecodedCalls(provider, calls, {
+		ethCall: { blockTag: 1n },
+	});
+	assertType<Equal<typeof ethCallOnly, [bigint, string]>>();
+	const sharedOptions = await aggregateDecodedCalls(
+		provider,
+		calls,
+		aggregateOptions
+	);
+	assertType<Equal<typeof sharedOptions, [bigint, string]>>();
+	const explicitUndefined = await aggregateDecodedCalls(
+		provider,
+		calls,
+		undefined
+	);
+	assertType<Equal<typeof explicitUndefined, [bigint, string]>>();
+
+	// Existing typed arrays and dynamic ABIs work unchanged with allowFailure: true.
+	const tokens: Hex[] = [to];
+	const symbolCalls = tokens.map(
+		(token) => ({ to: token, abi, functionName: "symbol" }) as const
+	);
+	const symbols = await aggregateDecodedCalls(provider, symbolCalls, {
+		allowFailure: true,
+	});
+	assertType<Equal<typeof symbols, GhostcallDecodedResult<string>[]>>();
+	const rawArray: GhostcallDecodedCall<number>[] = [
+		{ to, data: "0x", decodeResult: (data) => data.length },
+	];
+	const rawResults = await aggregateDecodedCalls(provider, rawArray, {
+		allowFailure: true,
+	});
+	assertType<Equal<typeof rawResults, GhostcallDecodedResult<number>[]>>();
+	const dynamicResults = await aggregateDecodedCalls(
+		provider,
+		[{ to, abi: dynamicAbi, functionName: "loadedAtRuntime" }],
+		{ allowFailure: true }
+	);
+	assertType<Equal<typeof dynamicResults, [GhostcallDecodedResult<unknown>]>>();
+	const empty = await aggregateDecodedCalls(provider, [], {
+		allowFailure: true,
+	});
+	assertType<Equal<typeof empty, []>>();
+
+	// A policy chosen at runtime types each position as either shape.
+	const allowFailure = tokens.length > 1;
+	const runtimePolicy = await aggregateDecodedCalls(provider, calls, {
+		allowFailure,
+	});
+	assertType<
+		Equal<
+			typeof runtimePolicy,
+			[
+				bigint | GhostcallDecodedResult<bigint>,
+				string | GhostcallDecodedResult<string>,
+			]
+		>
+	>();
+	const conditionalSpread = await aggregateDecodedCalls(provider, calls, {
+		...(allowFailure && { allowFailure: true }),
+	});
+	assertType<
+		Equal<
+			typeof conditionalSpread,
+			[
+				bigint | GhostcallDecodedResult<bigint>,
+				string | GhostcallDecodedResult<string>,
+			]
+		>
+	>();
+	const runtimeOptions = await aggregateDecodedCalls(
+		provider,
+		rawArray,
+		decodedOptions
+	);
+	assertType<
+		Equal<typeof runtimeOptions, (number | GhostcallDecodedResult<number>)[]>
+	>();
+
+	// @ts-expect-error Invalid ABI calls are still rejected when allowFailure is set.
+	aggregateDecodedCalls(provider, [{ to, abi, functionName: "balanceOf" }], {
+		allowFailure: true,
+	});
+	// @ts-expect-error Unknown options properties are rejected.
+	aggregateDecodedCalls(provider, calls, { allowFailure: true, extra: 1 });
 }
 
 async function checkSharedNames(provider: GhostcallProvider): Promise<void> {
@@ -224,4 +371,10 @@ function checkSubcallError(error: unknown, call: GhostcallCall): void {
 	];
 }
 
-void [checkDecodedTypes, checkSharedNames, checkDynamicAbi, checkSubcallError];
+void [
+	checkDecodedTypes,
+	checkAllowFailureTypes,
+	checkSharedNames,
+	checkDynamicAbi,
+	checkSubcallError,
+];

@@ -72,6 +72,10 @@ test("an empty batch returns no results without an RPC request and cannot be enc
 	const request = t.mock.fn<GhostcallProvider["request"]>();
 	assert.deepEqual(await aggregateCalls({ request }, []), []);
 	assert.deepEqual(await aggregateDecodedCalls({ request }, []), []);
+	assert.deepEqual(
+		await aggregateDecodedCalls({ request }, [], { allowFailure: true }),
+		[]
+	);
 	assert.equal(request.mock.callCount(), 0);
 	assert.throws(() => encodeCalls([]), RangeError);
 });
@@ -187,7 +191,83 @@ test("failed calls throw before reaching decoders, even with a hidden allowFailu
 		aggregateDecodedCalls(provider, [erased]),
 		expectCallFailure(original)
 	);
+	await assert.rejects(
+		aggregateDecodedCalls(provider, [erased], { allowFailure: false }),
+		expectCallFailure(original)
+	);
 	assert.equal(decodeResult.mock.callCount(), 0);
+});
+
+test("allowFailure returns call and decode errors per entry instead of throwing", async (t) => {
+	const decode = t.mock.fn((data: Hex) => Number.parseInt(data.slice(2), 16));
+	const thrown = new Error("unexpected return data");
+	const rejectData = t.mock.fn((): number => {
+		throw thrown;
+	});
+	const thrownUndefined: unknown = undefined;
+	const throwUndefined = t.mock.fn((): number => {
+		throw thrownUndefined;
+	});
+	const calls = [
+		{ ...call, decodeResult: decode },
+		{ ...call, decodeResult: decode },
+		{ ...call, decodeResult: rejectData },
+		{ ...call, decodeResult: throwUndefined },
+		{ ...call, decodeResult: decode },
+	] as const;
+	const response = "0x00032a0002bb0003cc0003dd0003ee";
+	const results = await aggregateDecodedCalls(
+		providerReturning(response),
+		calls,
+		{ allowFailure: true }
+	);
+	assert.deepEqual(results, [
+		{ success: true, result: 42 },
+		{
+			success: false,
+			error: new GhostcallSubcallError({
+				kind: "call",
+				index: 1,
+				call: calls[1],
+				returnData: "0xbb",
+			}),
+		},
+		{
+			success: false,
+			error: new GhostcallSubcallError({
+				kind: "decode",
+				index: 2,
+				call: calls[2],
+				returnData: "0xcc",
+				cause: thrown,
+			}),
+		},
+		{
+			success: false,
+			error: new GhostcallSubcallError({
+				kind: "decode",
+				index: 3,
+				call: calls[3],
+				returnData: "0xdd",
+				cause: undefined,
+			}),
+		},
+		{ success: true, result: 238 },
+	]);
+	assert.ok(!results[1].success);
+	assert.ok(!("cause" in results[1].error));
+	assert.ok(!results[3].success);
+	assert.ok("cause" in results[3].error);
+	// Revert data never reaches a decoder; later entries still run after failures.
+	assert.deepEqual(
+		decode.mock.calls.map(({ arguments: args }) => args),
+		[
+			["0x2a", 0],
+			["0xee", 4],
+		]
+	);
+	assert.deepEqual(rejectData.mock.calls[0]?.arguments, ["0xcc", 2]);
+	assert.deepEqual(throwUndefined.mock.calls[0]?.arguments, ["0xdd", 3]);
 });
 
 test("decoder throws become decode-kind GhostcallSubcallErrors with the thrown value as cause", async () => {
