@@ -1,11 +1,6 @@
 {
 	"$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
 	"extends": ["ultracite/biome/core", "ultracite/biome/astro"],
-	"vcs": {
-		"enabled": true,
-		"clientKind": "git",
-		"useIgnoreFile": true
-	},
 	"formatter": {
 		"indentStyle": "tab"
 	},
