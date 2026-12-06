@@ -13,9 +13,6 @@ import { setupMock } from "./support/mock.ts";
 test("ghostcall integration", async (t) => {
 	const { transport, to, write } = await setupMock(t);
 	t.beforeEach(() => write("reset"));
-	const balance = AbiFunction.from(
-		"function balanceOf(address) view returns (uint256)"
-	);
 
 	await t.test(
 		"preserves revert data and continues to later calls",
@@ -77,6 +74,9 @@ test("ghostcall integration", async (t) => {
 	await t.test(
 		"CALL exposes same-batch state changes to later calls",
 		async () => {
+			const balance = AbiFunction.from(
+				"function balanceOf(address) view returns (uint256)"
+			);
 			const count = AbiFunction.from(
 				"function invocationCount() returns (uint256)"
 			);
@@ -95,32 +95,7 @@ test("ghostcall integration", async (t) => {
 	);
 
 	await t.test(
-		"identifies a call to an address without code whose empty result cannot be ABI-decoded",
-		async () => {
-			// CALL to an address without code succeeds and returns no data.
-			const codeless = "0x000000000000000000000000000000000000dEaD";
-			const calls = [
-				{ to, abi: [balance], functionName: "balanceOf", args: [to] },
-				{ to: codeless, abi: [balance], functionName: "balanceOf", args: [to] },
-			] as const;
-			await assert.rejects(
-				aggregateDecodedCalls(transport, calls),
-				(error: unknown) => {
-					assert.ok(error instanceof GhostcallSubcallError);
-					assert.equal(error.kind, "decode");
-					assert.equal(error.index, 1);
-					assert.equal(error.call.to, codeless);
-					assert.equal(error.call.data, AbiFunction.encodeData(balance, [to]));
-					assert.equal(error.returnData, "0x");
-					assert.ok(error.cause instanceof AbiParameters.ZeroDataError);
-					return true;
-				}
-			);
-		}
-	);
-
-	await t.test(
-		"aggregateDecodedCalls with allowFailure returns a revert and a code-less target as errors",
+		"aggregateDecodedCalls reports reverts and code-less targets with and without allowFailure",
 		async () => {
 			const tokenAbi = Abi.from([
 				"function symbol() view returns (string)",
@@ -128,15 +103,17 @@ test("ghostcall integration", async (t) => {
 			]);
 			const symbol = AbiFunction.fromAbi(tokenAbi, "symbol");
 			const decimals = AbiFunction.fromAbi(tokenAbi, "decimals");
+			const symbolData = AbiFunction.encodeData(symbol);
+			const decimalsData = AbiFunction.encodeData(decimals);
 			await write("givenMethodReturn", [
-				AbiFunction.encodeData(symbol),
+				symbolData,
 				AbiFunction.encodeResult(symbol, "GHOST"),
 			]);
 			await write("givenMethodRevertWithMessage", [
-				AbiFunction.encodeData(decimals),
+				decimalsData,
 				"no decimals",
 			]);
-			// No code is deployed here, so the call succeeds with empty return data.
+			// CALL to an address without code succeeds with empty return data.
 			const codeless = "0x000000000000000000000000000000000000dEaD";
 			const [name, reverted, empty] = await aggregateDecodedCalls(
 				transport,
@@ -151,18 +128,39 @@ test("ghostcall integration", async (t) => {
 			assert.ok(!reverted.success);
 			assert.ok(!empty.success);
 			assert.equal(reverted.error.kind, "call");
+			assert.equal(reverted.error.index, 1);
+			assert.equal(reverted.error.call.data, decimalsData);
 			const { returnData } = reverted.error;
 			const revert = AbiError.fromAbi([], returnData);
 			assert.equal(AbiError.decode(revert, returnData), "no decimals");
 			assert.equal(empty.error.kind, "decode");
+			assert.equal(empty.error.index, 2);
+			assert.equal(empty.error.call.to, codeless);
+			assert.equal(empty.error.call.data, symbolData);
 			assert.equal(empty.error.returnData, "0x");
 			assert.ok(empty.error.cause instanceof AbiParameters.ZeroDataError);
-			// Without allowFailure, the same revert throws instead.
+			// Without allowFailure, both the revert and the code-less target throw.
 			await assert.rejects(
 				aggregateDecodedCalls(transport, [
 					{ to, abi: tokenAbi, functionName: "decimals" },
 				]),
 				{ kind: "call", index: 0, returnData }
+			);
+			await assert.rejects(
+				aggregateDecodedCalls(transport, [
+					{ to, abi: tokenAbi, functionName: "symbol" },
+					{ to: codeless, abi: tokenAbi, functionName: "symbol" },
+				]),
+				(error: unknown) => {
+					assert.ok(error instanceof GhostcallSubcallError);
+					assert.equal(error.kind, "decode");
+					assert.equal(error.index, 1);
+					assert.equal(error.call.to, codeless);
+					assert.equal(error.call.data, symbolData);
+					assert.equal(error.returnData, "0x");
+					assert.ok(error.cause instanceof AbiParameters.ZeroDataError);
+					return true;
+				}
 			);
 		}
 	);

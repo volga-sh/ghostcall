@@ -92,14 +92,6 @@ type GhostcallAbiResult<TCall extends GhostcallAbiCall> =
 		Extract<ResolvedFunction<TCall>, AbiFunction.AbiFunction>
 	>;
 
-// One ABI object's functions and the names resolved from them within one batch.
-// `null` marks a name that must be resolved per call from its arguments.
-type SharedFunctions = {
-	functions: FunctionsOf<Abi>;
-	byName: Map<string, AbiFunction.AbiFunction | null>;
-};
-type SharedFunctionsByAbi = Map<Abi, SharedFunctions>;
-
 /**
  * Turn ABI calls into raw decoded calls that encode and decode with the same
  * resolved function. Raw decoded calls pass through unchanged.
@@ -107,13 +99,25 @@ type SharedFunctionsByAbi = Map<Abi, SharedFunctions>;
 function prepareDecodedCalls(
 	calls: readonly (GhostcallAbiCall | GhostcallDecodedCall)[]
 ): GhostcallDecodedCall[] {
-	const sharedFunctions: SharedFunctionsByAbi = new Map();
 	return calls.map((call): GhostcallDecodedCall => {
 		if (call.abi === undefined) {
 			return call;
 		}
 		const args = call.args ?? [];
-		const abiFunction = resolveAbiFunction(call, args, sharedFunctions);
+		// Restrict lookup to functions so events or errors sharing a name cannot
+		// interfere with resolution or overload matching.
+		const functions = call.abi.filter((item) => item.type === "function");
+		const abiFunction = AbiFunction.fromAbi(functions, call.functionName, {
+			args,
+		});
+		// When no overload accepts the args, ox returns its first candidate with the
+		// others attached as `overloads`. Encoding it would call a function the args
+		// did not select; literal ABIs catch that in types, runtime-loaded ABIs cannot.
+		if (args.length > 0 && "overloads" in abiFunction) {
+			throw new TypeError(
+				`${call.functionName} has no overload that accepts the supplied arguments`
+			);
+		}
 		// ox encodes only the selector when args are missing, so reject that
 		// before RPC; literal ABIs catch it in types, runtime-loaded ABIs cannot.
 		if (args.length !== abiFunction.inputs.length) {
@@ -128,47 +132,6 @@ function prepareDecodedCalls(
 				AbiFunction.decodeResult(abiFunction, returnData),
 		};
 	});
-}
-
-// Each ox lookup hashes the function signature, so a batch resolves each name
-// once when it can. ox ignores args when exactly one of the functions has the
-// name. Other names resolve per call, by argument types.
-function resolveAbiFunction(
-	call: GhostcallAbiCall,
-	args: readonly unknown[],
-	sharedFunctions: SharedFunctionsByAbi
-): AbiFunction.AbiFunction {
-	let shared = sharedFunctions.get(call.abi);
-	if (shared === undefined) {
-		shared = {
-			functions: call.abi.filter((item) => item.type === "function"),
-			byName: new Map(),
-		};
-		sharedFunctions.set(call.abi, shared);
-	}
-	const { functions, byName } = shared;
-	let abiFunction = byName.get(call.functionName);
-	if (abiFunction === undefined) {
-		const matches = functions.filter((item) => item.name === call.functionName);
-		abiFunction =
-			matches.length === 1
-				? AbiFunction.fromAbi(functions, call.functionName)
-				: null;
-		byName.set(call.functionName, abiFunction);
-	}
-	if (abiFunction) {
-		return abiFunction;
-	}
-	const resolved = AbiFunction.fromAbi(functions, call.functionName, { args });
-	// When no overload accepts the args, ox returns its first candidate with the
-	// others attached as `overloads`. Encoding it would call a function the args
-	// did not select; literal ABIs catch that in types, runtime-loaded ABIs cannot.
-	if (args.length > 0 && "overloads" in resolved) {
-		throw new TypeError(
-			`${call.functionName} has no overload that accepts the supplied arguments`
-		);
-	}
-	return resolved;
 }
 
 export type { GhostcallAbiCall, GhostcallAbiCallInput, GhostcallAbiResult };
