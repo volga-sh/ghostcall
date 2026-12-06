@@ -6,7 +6,8 @@ description: Describe ABI calls once and receive typed decoded results.
 `aggregateDecodedCalls()` sends one `eth_call` and returns one decoded value for
 each input call. Results keep the same order as the calls. If a call fails or
 its result cannot be decoded, `aggregateDecodedCalls()` throws
-`GhostcallSubcallError` for the first such call.
+`GhostcallSubcallError` for the first such call, unless the batch
+[allows failure](#allowing-failures).
 
 ## ABI calls
 
@@ -84,19 +85,74 @@ A custom decoder receives `(returnData, index)`: the successful call's return
 data and its zero-based position. Its return type determines that
 position's result type. If the decoder throws, `aggregateDecodedCalls()` throws
 a `GhostcallSubcallError` with `kind: "decode"` and the decoder's error as
-`cause`.
+`cause`, unless the batch [allows failure](#allowing-failures).
 
 Each entry uses either ABI fields or raw calldata with a decoder. TypeScript
 rejects entries mixing these fields, and neither form accepts `allowFailure`.
-Use [`aggregateCalls()`](/api/aggregate-calls/) for raw `{ to, data }` calls and
-optional failures.
+Pass `{ allowFailure: true }` in [options](#allowing-failures) to capture
+failures in `aggregateDecodedCalls()`, or use
+[`aggregateCalls()`](/api/aggregate-calls/) for raw `{ to, data }` calls with
+per-call `allowFailure`.
+
+## Allowing failures
+
+Pass `{ allowFailure: true }` in `options` when calls in the batch may fail,
+such as a read across tokens that may not implement the standard interface.
+Every position then holds a [`GhostcallDecodedResult`](/api/types/) instead of
+a bare value. A failure carries the
+[`GhostcallSubcallError`](/api/subcall-error/) that the call would otherwise
+throw:
+
+```ts twoslash
+import { aggregateDecodedCalls } from "@volga-sh/evm-ghostcall";
+import { erc20Abi } from "viem";
+
+const usdc = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+const mkr = "0x9f8F72aA9304c8B593d555F12eF6589cC3A579A2";
+
+const [usdcSymbol, mkrSymbol] = await aggregateDecodedCalls(
+	client,
+	[
+		{ to: usdc, abi: erc20Abi, functionName: "symbol" },
+		// MKR returns its symbol as bytes32, which does not decode as a string.
+		{ to: mkr, abi: erc20Abi, functionName: "symbol" },
+	],
+	{ allowFailure: true },
+);
+
+if (usdcSymbol.success) {
+	console.log(usdcSymbol.result);
+}
+if (mkrSymbol.success) {
+	console.log(mkrSymbol.result);
+} else if (mkrSymbol.error.kind === "decode") {
+	// The raw bytes32 the string decoder rejected.
+	console.log(mkrSymbol.error.returnData);
+} else {
+	throw mkrSymbol.error;
+}
+```
+
+A result with `success: true` carries the decoded `result`. One with
+`success: false` carries `error`, whose `kind` says why:
+
+- `"call"`: the call failed. `error.returnData` is its revert data, and the
+  decoder never ran.
+- `"decode"`: the call succeeded, but its decoder threw on `error.returnData`.
+  `error.cause` is the decoder's error. A call to an address without code
+  succeeds with `0x`, which an ABI decoder rejects for any function with
+  outputs.
+
+If `allowFailure` is typed as `boolean` rather than `true` or `false`, the
+choice is left to runtime and each position has type
+`T | GhostcallDecodedResult<T>`.
 
 ## Provider and options
 
 The provider and [options](/api/types/) match
-[`aggregateCalls()`](/api/aggregate-calls/#block-sender-and-gas). Subcalls use
-zero-value `CALL`, so non-view functions may change simulated state for later
-calls in the batch.
+[`aggregateCalls()`](/api/aggregate-calls/#block-sender-and-gas), plus
+`allowFailure` (default: `false`). Subcalls use zero-value `CALL`, so non-view
+functions may change simulated state for later calls in the batch.
 
 ## Errors
 
@@ -109,6 +165,8 @@ calls in the batch.
 - A result that cannot be decoded throws `GhostcallSubcallError` with
   `kind: "decode"` and the decoder's error as `cause`. For example, a call to
   an address without code returns `0x`, which is not a valid `uint256`.
+- With `{ allowFailure: true }`, call and decoding failures are returned in
+  `GhostcallDecodedResult` entries instead of thrown.
 - A response with a different entry count throws `Error`.
 
 Provider and transport errors pass through unchanged.

@@ -4,8 +4,9 @@ description: Send a batch and return raw success or failure results.
 ---
 
 `aggregateCalls()` sends one `eth_call` and returns one
-[`GhostcallResult`](/api/types/) per call, in call order. Use it when success
-flags or revert data are needed, or when selected calls may fail.
+[`GhostcallResult`](/api/types/) per call, in call order. Use it when raw
+success flags and return data are needed, or when selected calls need per-call
+failure handling.
 
 ## Usage
 
@@ -71,5 +72,5 @@ const [result] = await aggregateCalls(client, [{ to: weth, data: "0x18160ddd" }]
 
 Provider and transport errors pass through unchanged.
 
-Use [`aggregateDecodedCalls()`](/api/aggregate-decoded-calls/) when every call
-must succeed and decoded values are needed.
+Use [`aggregateDecodedCalls()`](/api/aggregate-decoded-calls/) when decoded
+values are needed, including batches with `{ allowFailure: true }`.

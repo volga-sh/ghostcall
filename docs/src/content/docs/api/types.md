@@ -14,11 +14,15 @@ import type {
 // ^?
 	GhostcallResult,
 // ^?
+	GhostcallDecodedResult,
+// ^?
 	GhostcallProvider,
 // ^?
 	GhostcallEncodeOptions,
 // ^?
 	GhostcallAggregateOptions,
+// ^?
+	GhostcallAggregateDecodedOptions,
 // ^?
 	GhostcallSubcallErrorDetails,
 // ^?
@@ -30,8 +34,12 @@ Addresses must contain 20 bytes. Calldata and returndata must be even-length,
 express them; every other option is checked only by its type. Block numbers and
 `gas` are sent as RPC hex quantities.
 
-`allowFailure` applies only to `aggregateCalls()`: set it to `true` to return a
-failed entry instead of throwing. It defaults to `false`.
+`allowFailure` defaults to `false`, so a failed call throws. On
+`aggregateCalls()`, set `allowFailure: true` on an entry to return its
+`GhostcallResult` with `success: false`. On `aggregateDecodedCalls()`, pass
+`{ allowFailure: true }` in `GhostcallAggregateDecodedOptions` to receive a
+`GhostcallDecodedResult` per call; a failure carries the
+`GhostcallSubcallError` that the call would otherwise throw.
 `maxInitcodeBytes` defaults to `49,152` bytes for the full CREATE request.
 `ethCall.blockTag` defaults to `"latest"`.
 
