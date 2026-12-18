@@ -18,7 +18,20 @@ const sdk: typeof import("../src/sdk/index.ts") = await import(
 );
 const to = "0x1111111111111111111111111111111111111111";
 const balanceOf = "function balanceOf(address owner) view returns (uint256)";
-const abi = parseAbi([balanceOf]);
+const erc20Abi = [
+	"function name() view returns (string)",
+	"function symbol() view returns (string)",
+	"function decimals() view returns (uint8)",
+	"function totalSupply() view returns (uint256)",
+	balanceOf,
+	"function transfer(address to, uint256 value) returns (bool)",
+	"function allowance(address owner, address spender) view returns (uint256)",
+	"function approve(address spender, uint256 value) returns (bool)",
+	"function transferFrom(address from, address to, uint256 value) returns (bool)",
+	"event Transfer(address indexed from, address indexed to, uint256 value)",
+	"event Approval(address indexed owner, address indexed spender, uint256 value)",
+] as const;
+const abi = parseAbi(erc20Abi);
 const overloadedAbi = parseAbi([
 	balanceOf,
 	"function balanceOf(address owner, uint256 id) view returns (uint256)",
@@ -108,9 +121,20 @@ for (const count of [1, 100, 700]) {
 	];
 	const abiCases: [string, () => GhostcallAbiCall][] = [
 		["ABI", () => ({ to, abi, functionName: "balanceOf", args: [to] })],
+		// Overloaded names cannot share one resolution, so each call resolves its own.
 		[
 			"overloaded ABI",
 			() => ({ to, abi: overloadedAbi, functionName: "balanceOf", args: [to] }),
+		],
+		// Resolutions are shared per ABI object, so separate objects share nothing.
+		[
+			"per-call ABI",
+			() => ({
+				to,
+				abi: parseAbi(erc20Abi),
+				functionName: "balanceOf",
+				args: [to],
+			}),
 		],
 	];
 	for (const [label, createCall] of abiCases) {

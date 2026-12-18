@@ -111,6 +111,22 @@ test("resolves a function whose name an event or error shares, in any ABI order"
 	]);
 });
 
+test("resolves a function name within its own ABI object", async () => {
+	const uintAbi = Abi.from(["function value() view returns (uint256)"]);
+	const boolAbi = Abi.from(["function value() view returns (bool)"]);
+	const response = successResponse(
+		AbiFunction.encodeResult(AbiFunction.fromAbi(uintAbi, "value"), 1n),
+		AbiFunction.encodeResult(AbiFunction.fromAbi(boolAbi, "value"), true)
+	);
+	assert.deepEqual(
+		await aggregateDecodedCalls({ request: async () => response }, [
+			{ to, abi: uintAbi, functionName: "value" },
+			{ to, abi: boolAbi, functionName: "value" },
+		]),
+		[1n, true]
+	);
+});
+
 test("a broadly typed ABI resolves a function by its selector", async (t) => {
 	const dynamicAbi: Abi.Abi = Abi.from([
 		"error get(uint256 id)",
@@ -171,10 +187,15 @@ test("invalid dynamic ABI calls fail before RPC", async (t) => {
 		// Not an address, and ox would encode it as lookup(uint256)(0x1234).
 		{ to, abi, functionName: "lookup", args: ["0x1234"] },
 	];
+	// Resolving a repeated function once must not skip per-call argument checks.
+	const balanceOf = { to, abi, functionName: "balanceOf", args: [to] } as const;
 	await Promise.all(
-		calls.map((call) =>
-			assert.rejects(aggregateDecodedCalls({ request }, [call]))
-		)
+		calls.map(async (call) => {
+			await assert.rejects(aggregateDecodedCalls({ request }, [call]));
+			await assert.rejects(
+				aggregateDecodedCalls({ request }, [balanceOf, call])
+			);
+		})
 	);
 	assert.equal(request.mock.callCount(), 0);
 });

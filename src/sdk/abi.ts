@@ -92,6 +92,13 @@ type GhostcallAbiResult<TCall extends GhostcallAbiCall> =
 		Extract<ResolvedFunction<TCall>, AbiFunction.AbiFunction>
 	>;
 
+// One ABI object's functions and the names resolved from them within one batch.
+// `null` marks a name or selector that must be resolved per call via ox.
+type SharedFunctions = {
+	functions: FunctionsOf<Abi>;
+	byName: Map<string, AbiFunction.AbiFunction | null>;
+};
+
 /**
  * Turn ABI calls into raw decoded calls that encode and decode with the same
  * resolved function. Raw decoded calls pass through unchanged.
@@ -99,25 +106,14 @@ type GhostcallAbiResult<TCall extends GhostcallAbiCall> =
 function prepareDecodedCalls(
 	calls: readonly (GhostcallAbiCall | GhostcallDecodedCall)[]
 ): GhostcallDecodedCall[] {
+	const sharedFunctions =
+		calls.length > 1 ? new Map<Abi, SharedFunctions>() : undefined;
 	return calls.map((call): GhostcallDecodedCall => {
 		if (call.abi === undefined) {
 			return call;
 		}
 		const args = call.args ?? [];
-		// Restrict lookup to functions so events or errors sharing a name cannot
-		// interfere with resolution or overload matching.
-		const functions = call.abi.filter((item) => item.type === "function");
-		const abiFunction = AbiFunction.fromAbi(functions, call.functionName, {
-			args,
-		});
-		// When no overload accepts the args, ox returns its first candidate with the
-		// others attached as `overloads`. Encoding it would call a function the args
-		// did not select; literal ABIs catch that in types, runtime-loaded ABIs cannot.
-		if (args.length > 0 && "overloads" in abiFunction) {
-			throw new TypeError(
-				`${call.functionName} has no overload that accepts the supplied arguments`
-			);
-		}
+		const abiFunction = resolveAbiFunction(call, args, sharedFunctions);
 		// ox encodes only the selector when args are missing, so reject that
 		// before RPC; literal ABIs catch it in types, runtime-loaded ABIs cannot.
 		if (args.length !== abiFunction.inputs.length) {
@@ -132,6 +128,62 @@ function prepareDecodedCalls(
 				AbiFunction.decodeResult(abiFunction, returnData),
 		};
 	});
+}
+
+// Filtering an ABI to functions and looking up a name scans the ABI on every
+// call, so multi-call batches cache each ABI object's functions and any
+// uniquely named function once. Overloaded names and selectors resolve per call.
+function resolveAbiFunction(
+	call: GhostcallAbiCall,
+	args: readonly unknown[],
+	sharedFunctions: Map<Abi, SharedFunctions> | undefined
+): AbiFunction.AbiFunction {
+	if (sharedFunctions === undefined) {
+		return resolveFromFunctions(
+			call.abi.filter((item) => item.type === "function"),
+			call.functionName,
+			args
+		);
+	}
+	let shared = sharedFunctions.get(call.abi);
+	if (shared === undefined) {
+		shared = {
+			functions: call.abi.filter((item) => item.type === "function"),
+			byName: new Map(),
+		};
+		sharedFunctions.set(call.abi, shared);
+	}
+	const { functions, byName } = shared;
+	let abiFunction = byName.get(call.functionName);
+	if (abiFunction === undefined) {
+		const matches = functions.filter((item) => item.name === call.functionName);
+		const [match] = matches;
+		abiFunction =
+			matches.length === 1 && match !== undefined
+				? AbiFunction.from(match)
+				: null;
+		byName.set(call.functionName, abiFunction);
+	}
+	return (
+		abiFunction ?? resolveFromFunctions(functions, call.functionName, args)
+	);
+}
+
+function resolveFromFunctions(
+	functions: FunctionsOf<Abi>,
+	functionName: string,
+	args: readonly unknown[]
+): AbiFunction.AbiFunction {
+	const resolved = AbiFunction.fromAbi(functions, functionName, { args });
+	// When no overload accepts the args, ox returns its first candidate with the
+	// others attached as `overloads`. Encoding it would call a function the args
+	// did not select; literal ABIs catch that in types, runtime-loaded ABIs cannot.
+	if (args.length > 0 && "overloads" in resolved) {
+		throw new TypeError(
+			`${functionName} has no overload that accepts the supplied arguments`
+		);
+	}
+	return resolved;
 }
 
 export type { GhostcallAbiCall, GhostcallAbiCallInput, GhostcallAbiResult };
