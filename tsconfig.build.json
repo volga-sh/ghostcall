@@ -1,6 +1,7 @@
 {
 	"extends": "./tsconfig.json",
 	"compilerOptions": {
+		"types": [],
 		"declaration": true,
 		"declarationMap": true,
 		"noEmit": false,

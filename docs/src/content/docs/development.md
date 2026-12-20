@@ -106,7 +106,6 @@ for when dependencies change.
   behavior.
 - `test/abi.test.ts` tests ABI call preparation, overloads, and decoding.
 - `test/sdk.typecheck.ts` pins inferred types; `npm run typecheck` checks it.
-- `test/benchmark-limits.test.ts` tests the limit benchmark script.
 
 When public behavior changes, update the implementation, generated initcode,
 tests, API comments, README, and docs in the same pull request.

@@ -1,5 +1,3 @@
-import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { RpcTransport } from "ox";
 import { validate as isAddress } from "ox/Address";
@@ -85,10 +83,7 @@ Options:
   --json                       Print machine-readable JSON`;
 
 /** Parse CLI flags and environment fallbacks, validating addresses before any RPC. */
-function parseBenchmarkArgs(
-	argv: readonly string[],
-	env: Record<string, string | undefined> = process.env
-): BenchmarkConfig {
+function parseBenchmarkArgs(argv: readonly string[]): BenchmarkConfig {
 	const { values } = parseArgs({
 		args: [...argv],
 		options: {
@@ -110,7 +105,7 @@ function parseBenchmarkArgs(
 		},
 	});
 
-	const rpcUrl = values["rpc-url"] ?? env.GHOSTCALL_BENCH_RPC_URL;
+	const rpcUrl = values["rpc-url"] ?? process.env.GHOSTCALL_BENCH_RPC_URL;
 	if (!rpcUrl) {
 		throw new Error(
 			"Missing RPC URL. Pass --rpc-url or set GHOSTCALL_BENCH_RPC_URL."
@@ -125,7 +120,7 @@ function parseBenchmarkArgs(
 		if (mode === "raw") {
 			return [];
 		}
-		const list = (values[name] ?? [env[envName] ?? ""])
+		const list = (values[name] ?? [process.env[envName] ?? ""])
 			.flatMap((value) => value.split(","))
 			.map((word) => word.trim())
 			.filter(Boolean);
@@ -444,20 +439,7 @@ async function main(): Promise<void> {
 	);
 }
 
-if (resolve(process.argv[1] ?? "") === fileURLToPath(import.meta.url)) {
-	main().catch((error: unknown) => {
-		console.error(error instanceof Error ? error.message : String(error));
-		process.exitCode = 1;
-	});
-}
-
-export type { BenchmarkConfig };
-export {
-	balanceInputBytesPerCall,
-	buildBalanceCalls,
-	createRawInitcodeSizeProbe,
-	createRawRuntimeReturnProbe,
-	findLimit,
-	parseBenchmarkArgs,
-	runBenchmark,
-};
+main().catch((error: unknown) => {
+	console.error(error instanceof Error ? error.message : String(error));
+	process.exitCode = 1;
+});

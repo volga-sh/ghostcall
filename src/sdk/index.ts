@@ -168,10 +168,6 @@ function encodeCalls(
 	}
 	let encodedData: Hex = ghostcallInitcode;
 	let totalEncodedSize = bundledInitcodeSize;
-	const sizeError = `encoded ghostcall initcode exceeds the ${maxInitcodeBytes}-byte CREATE initcode limit`;
-	if (totalEncodedSize > maxInitcodeBytes) {
-		throw new RangeError(sizeError);
-	}
 
 	// A plain loop keeps the string concatenation fast; see benchmark:sdk.
 	let index = 0;
@@ -186,7 +182,9 @@ function encodeCalls(
 		}
 		totalEncodedSize += callHeaderSize + calldataSize;
 		if (totalEncodedSize > maxInitcodeBytes) {
-			throw new RangeError(sizeError);
+			throw new RangeError(
+				`encoded ghostcall initcode exceeds the ${maxInitcodeBytes}-byte CREATE initcode limit`
+			);
 		}
 		const header = calldataSize
 			.toString(16)
