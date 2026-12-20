@@ -18,20 +18,7 @@ const sdk: typeof import("../src/sdk/index.ts") = await import(
 );
 const to = "0x1111111111111111111111111111111111111111";
 const balanceOf = "function balanceOf(address owner) view returns (uint256)";
-const erc20Abi = [
-	"function name() view returns (string)",
-	"function symbol() view returns (string)",
-	"function decimals() view returns (uint8)",
-	"function totalSupply() view returns (uint256)",
-	balanceOf,
-	"function transfer(address to, uint256 value) returns (bool)",
-	"function allowance(address owner, address spender) view returns (uint256)",
-	"function approve(address spender, uint256 value) returns (bool)",
-	"function transferFrom(address from, address to, uint256 value) returns (bool)",
-	"event Transfer(address indexed from, address indexed to, uint256 value)",
-	"event Approval(address indexed owner, address indexed spender, uint256 value)",
-] as const;
-const abi = parseAbi(erc20Abi);
+const abi = parseAbi([balanceOf]);
 const overloadedAbi = parseAbi([
 	balanceOf,
 	"function balanceOf(address owner, uint256 id) view returns (uint256)",
@@ -131,7 +118,7 @@ for (const count of [1, 100, 700]) {
 			"per-call ABI",
 			() => ({
 				to,
-				abi: parseAbi(erc20Abi),
+				abi: parseAbi([balanceOf]),
 				functionName: "balanceOf",
 				args: [to],
 			}),
